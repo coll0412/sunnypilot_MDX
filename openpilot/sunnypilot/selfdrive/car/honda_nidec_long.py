@@ -13,16 +13,21 @@ Command line (on the device, from /data/openpilot):
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long export FILE     # save learned values to a JSON file
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long import FILE     # load them back (e.g. fresh install)
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long reset           # forget learned values
+  python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long coast           # coast-down data collected so far
+Coast-down samples (any mode) are written to /data/media/0/mdx_coast/*.csv, max 100 MB, oldest deleted first.
 The exported file can also be committed as opendbc/sunnypilot/car/honda/nidec_long/learned_seed.json, which is used
 whenever the device has no stored values. Mode/import/reset take effect the next time the car starts (go offroad).
 """
+import glob
 import json
+import os
 import sys
 import threading
 from queue import Empty, Queue
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.car.mdx_coast_writer import COAST_DIR, CoastSampleWriter
 
 MODE_KEY = "HondaNidecLongMode"
 STATE_KEY = "HondaNidecLongState"
@@ -66,6 +71,15 @@ def setup_honda_nidec_long_store(CI, params: Params | None = None) -> None:
     return
   CC.nidec_long_store = ParamsNidecLongStore(params)
 
+  # coast-down data collection: rolling CSVs in /data/media/0/mdx_coast (100 MB total)
+  detector = getattr(CC, "coast_detector", None)
+  if detector is not None:
+    try:
+      from opendbc.sunnypilot.car.honda.nidec_long.coast_logger import CSV_HEADER
+      detector.sink = CoastSampleWriter(CSV_HEADER)
+    except Exception:
+      cloudlog.exception("honda_nidec_long: coast data collection disabled")
+
 
 def _main(argv: list[str]) -> int:
   params = Params()
@@ -95,6 +109,11 @@ def _main(argv: list[str]) -> int:
   elif cmd == "reset":
     params.remove(STATE_KEY)
     print("learned values cleared")
+  elif cmd == "coast":
+    files = sorted(glob.glob(os.path.join(COAST_DIR, "coast_*.csv")))
+    total = sum(os.path.getsize(f) for f in files)
+    rows = sum(max(0, sum(1 for _ in open(f, encoding="utf-8")) - 1) for f in files)
+    print(f"{len(files)} files, {total / 1e6:.1f} MB, {rows} samples (~{rows / 100 / 60:.1f} min of coasting) in {COAST_DIR}")
   else:
     print(__doc__)
     return 1

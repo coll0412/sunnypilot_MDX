@@ -2,15 +2,15 @@ import os
 import tempfile
 import unittest
 
-from openpilot.sunnypilot.selfdrive.car.mdx_coast_writer import CoastSampleWriter
+from openpilot.sunnypilot.selfdrive.car.mdx_data_writer import CsvSampleWriter
 
 HEADER = "frame,v_mps,road_load_mps2"
 
 
-class TestMdxCoastWriter(unittest.TestCase):
+class TestMdxDataWriter(unittest.TestCase):
   def test_writes_header_and_rows(self):
     with tempfile.TemporaryDirectory() as d:
-      w = CoastSampleWriter(HEADER, directory=d, start_thread=False)
+      w = CsvSampleWriter(HEADER, "coast", directory=d, start_thread=False)
       for i in range(5):
         w.add((i, 20.0, 0.45))
       self.assertEqual(w.process(), 5)
@@ -31,7 +31,7 @@ class TestMdxCoastWriter(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as f:
           f.write("x" * 4000)
         os.utime(p, (1_000_000_000 + n, 1_000_000_000 + n))  # old mtimes, oldest first
-      w = CoastSampleWriter(HEADER, directory=d, max_total_bytes=12000, max_file_bytes=3000, start_thread=False)
+      w = CsvSampleWriter(HEADER, "coast", directory=d, max_total_bytes=12000, max_file_bytes=3000, start_thread=False)
       for i in range(400):
         w.add((i, 25.0, 0.5))
         if i % 50 == 0:
@@ -45,9 +45,21 @@ class TestMdxCoastWriter(unittest.TestCase):
       self.assertLessEqual(total, 12000 + 3500)  # cap enforced when each new file opens
       self.assertNotIn("coast_20000100-000000.csv", files, "oldest file should be deleted first")
 
+  def test_streams_have_separate_budgets(self):
+    with tempfile.TemporaryDirectory() as d:
+      other = os.path.join(d, "accel_20000101-000000.csv")
+      with open(other, "w", encoding="utf-8") as f:
+        f.write("x" * 50000)
+      w = CsvSampleWriter(HEADER, "coast", directory=d, max_total_bytes=1000, start_thread=False)
+      w.add((0, 1.0, 0.1))
+      w.process()
+      w._close()
+      self.assertTrue(os.path.exists(other), "coast budget must not delete accel files")
+      self.assertTrue(any(f.startswith("coast_") for f in os.listdir(d)))
+
   def test_full_queue_drops_instead_of_blocking(self):
     with tempfile.TemporaryDirectory() as d:
-      w = CoastSampleWriter(HEADER, directory=d, start_thread=False)
+      w = CsvSampleWriter(HEADER, "coast", directory=d, start_thread=False)
       for i in range(w.queue.maxsize + 10):
         w.add((i, 1.0, 0.1))
       self.assertEqual(w.dropped, 10)

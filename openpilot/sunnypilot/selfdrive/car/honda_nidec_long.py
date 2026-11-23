@@ -13,8 +13,10 @@ Command line (on the device, from /data/openpilot):
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long export FILE     # save learned values to a JSON file
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long import FILE     # load them back (e.g. fresh install)
   python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long reset           # forget learned values
-  python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long coast           # coast-down data collected so far
-Coast-down samples (any mode) are written to /data/media/0/mdx_coast/*.csv, max 100 MB, oldest deleted first.
+  python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long data            # data collected so far
+  python3 -m openpilot.sunnypilot.selfdrive.car.honda_nidec_long collect off     # stop data collection (or: on)
+Data collection (any mode, on by default) writes /data/media/0/mdx_data/coast_*.csv (coasting samples, 100 Hz) and
+accel_*.csv (command vs response while engaged, 10 Hz); 100 MB per stream, oldest files deleted first.
 The exported file can also be committed as opendbc/sunnypilot/car/honda/nidec_long/learned_seed.json, which is used
 whenever the device has no stored values. Mode/import/reset take effect the next time the car starts (go offroad).
 """
@@ -27,7 +29,8 @@ from queue import Empty, Queue
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.car.mdx_coast_writer import COAST_DIR, CoastSampleWriter
+from openpilot.sunnypilot.selfdrive.car.mdx_data_writer import (COLLECT_OFF_FLAG, DATA_DIR, STREAMS, CsvSampleWriter,
+                                                               collection_enabled)
 
 MODE_KEY = "HondaNidecLongMode"
 STATE_KEY = "HondaNidecLongState"
@@ -71,14 +74,19 @@ def setup_honda_nidec_long_store(CI, params: Params | None = None) -> None:
     return
   CC.nidec_long_store = ParamsNidecLongStore(params)
 
-  # coast-down data collection: rolling CSVs in /data/media/0/mdx_coast (100 MB total)
-  detector = getattr(CC, "coast_detector", None)
-  if detector is not None:
-    try:
-      from opendbc.sunnypilot.car.honda.nidec_long.coast_logger import CSV_HEADER
-      detector.sink = CoastSampleWriter(CSV_HEADER)
-    except Exception:
-      cloudlog.exception("honda_nidec_long: coast data collection disabled")
+  # data collection: rolling CSVs in /data/media/0/mdx_data; when off the car controller skips the loggers entirely
+  if not collection_enabled():
+    cloudlog.info("honda_nidec_long: data collection off")
+    return
+  try:
+    from opendbc.sunnypilot.car.honda.nidec_long import accel_logger, coast_logger
+    for attr, prefix, header in (("coast_detector", "coast", coast_logger.CSV_HEADER),
+                                 ("accel_logger", "accel", accel_logger.CSV_HEADER)):
+      logger = getattr(CC, attr, None)
+      if logger is not None:
+        logger.sink = CsvSampleWriter(header, prefix)
+  except Exception:
+    cloudlog.exception("honda_nidec_long: data collection disabled")
 
 
 def _main(argv: list[str]) -> int:
@@ -109,11 +117,23 @@ def _main(argv: list[str]) -> int:
   elif cmd == "reset":
     params.remove(STATE_KEY)
     print("learned values cleared")
-  elif cmd == "coast":
-    files = sorted(glob.glob(os.path.join(COAST_DIR, "coast_*.csv")))
-    total = sum(os.path.getsize(f) for f in files)
-    rows = sum(max(0, sum(1 for _ in open(f, encoding="utf-8")) - 1) for f in files)
-    print(f"{len(files)} files, {total / 1e6:.1f} MB, {rows} samples (~{rows / 100 / 60:.1f} min of coasting) in {COAST_DIR}")
+  elif cmd == "data":
+    print("collection:", "on" if collection_enabled() else "off", "-", DATA_DIR)
+    for prefix in STREAMS:
+      files = sorted(glob.glob(os.path.join(DATA_DIR, f"{prefix}_*.csv")))
+      total = sum(os.path.getsize(f) for f in files)
+      rows = 0
+      for fn in files:
+        with open(fn, encoding="utf-8") as f:
+          rows += max(0, sum(1 for _ in f) - 1)
+      rate = 100 if prefix == "coast" else 10
+      print(f"  {prefix}: {len(files)} files, {total / 1e6:.1f} MB, {rows} samples (~{rows / rate / 60:.1f} min)")
+  elif cmd == "collect" and len(argv) > 2 and argv[2] in ("on", "off"):
+    if argv[2] == "off":
+      open(COLLECT_OFF_FLAG, "w").close()
+    elif os.path.exists(COLLECT_OFF_FLAG):
+      os.remove(COLLECT_OFF_FLAG)
+    print("data collection", argv[2], "- applies the next time the car starts (existing files are kept)")
   else:
     print(__doc__)
     return 1

@@ -42,7 +42,7 @@ class CsvSampleWriter:
     self._file = None
     self._file_bytes = 0
     self._part = 0
-    self._stamp = time.strftime("%Y%m%d-%H%M%S")
+    self._stamp = ""  # set at the first write: at car start the clock may not be synced yet
     if start_thread:
       threading.Thread(target=self._run, name=f"mdx-{prefix}-writer", daemon=True).start()
 
@@ -77,6 +77,8 @@ class CsvSampleWriter:
 
   def _open(self) -> None:
     os.makedirs(self.directory, exist_ok=True)
+    if not self._stamp:
+      self._stamp = time.strftime("%Y%m%d-%H%M%S")
     suffix = f"_{self._part}" if self._part else ""
     path = os.path.join(self.directory, f"{self.prefix}_{self._stamp}{suffix}.csv")
     self._file = open(path, "a", encoding="utf-8")  # kept open across writes
